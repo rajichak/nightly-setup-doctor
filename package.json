@@ -1,0 +1,22 @@
+{
+  "name": "nightly-setup-doctor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24.0.0"},
+  "scripts": {
+    "dashboard": "node src/dashboard.mjs",
+    "demo": "node src/cli.mjs demo",
+    "start": "node src/cli.mjs once",
+    "nightly": "node src/cli.mjs nightly",
+    "test": "node --test test/*.test.mjs",
+    "precoverage": "node scripts/prepare-coverage.mjs",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=src/*.mjs --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info test/*.test.mjs",
+    "sonar": "node scripts/sonar.mjs"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "1.4.2",
+    "@future-agi/omega-sdk": "1.4.2",
+    "@future-agi/omega-memory": "1.4.2"
+  }
+}

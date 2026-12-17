@@ -1,0 +1,6 @@
+{
+  "name": "tiny-calculator",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {"build": "node --check add.cjs", "test": "node --test"}
+}

@@ -1,0 +1,11 @@
+node_modules/
+runs/
+.env*
+!.env.example
+config/*.local.json
+.scannerwork/
+coverage/
+*.log
+
+.agents/
+.tirion/
