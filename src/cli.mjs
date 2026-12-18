@@ -1,15 +1,14 @@
-import { appendFileSync, cpSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { activeWindow } from './schedule.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { git, json, now, redact, trust } from './execution.mjs';
+import { git, json, now } from './execution.mjs';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 Object.assign(process.env, { OMEGA_TELEMETRY: '0', OMEGA_FI_TRACING: 'off', DO_NOT_TRACK: '1' });
-const { runJob } = await import('./workflow.mjs');
+const { drain, shiftLog } = await import('./queue.mjs');
 const { report } = await import('./report.mjs');
 const [mode, arg] = process.argv.slice(2);
 const runs = resolve('runs');
@@ -30,32 +29,22 @@ async function tick(root, demo) {
   const lock = new DatabaseSync(join(root, 'worker.sqlite'));
   lock.exec('BEGIN EXCLUSIVE');
   try {
+    shiftLog(root, 'pass-start');
     const queue = demo ? [sample(root)] : json('config/queue.local.json');
     const allowed = demo ? queue : json('config/trust.local.json');
-    const seen = new Set();
-    for (const job of queue) {
-      try {
-        trust(job, allowed);
-        const id = createHash('sha256').update(JSON.stringify([job.path, job.commit])).digest('hex');
-        if (seen.has(id)) continue;
-        seen.add(id);
-        if (process.env.DOCTOR_DASHBOARD) console.log('@job', id);
-        const status = await runJob(join(root, id), job, allowed, demo);
-        console.log(now(), job.path, status);
-        if (!status.startsWith('Verified')) process.exitCode = 1;
-      } catch (error) {
-        const entry = { at: now(), path: redact(job?.path), error: redact(error.message) };
-        appendFileSync(join(root, 'blocked.jsonl'), JSON.stringify(entry) + '\n');
-        console.error(entry);
-        process.exitCode = 1;
-      }
-    }
+    if (await drain(root, queue, allowed, demo)) process.exitCode = 1;
     report(root);
     console.log(join(root, 'morning.html'));
-  } finally { lock.close(); }
+  } finally {
+    lock.close();
+    shiftLog(root, 'pass-end');
+  }
 }
 if (mode === 'nightly') {
   const window = activeWindow(runs);
+  const root = join(runs, window.id);
+  mkdirSync(root, { recursive: true });
+  shiftLog(root, 'shift-start');
   while (Date.now() < window.deadline) {
     if (process.env.DOCTOR_DASHBOARD) console.log('@window', window.id);
     const worker = spawnSync(process.execPath, [process.argv[1], 'once', window.id], { stdio: 'inherit' });
@@ -63,6 +52,7 @@ if (mode === 'nightly') {
     if (process.env.DOCTOR_DASHBOARD) console.log('@idle', worker.status);
     await sleep(Math.min(60000, Math.max(0, window.deadline - Date.now())));
   }
+  shiftLog(root, 'shift-end');
 } else if (['once', 'demo'].includes(mode)) {
   const id = mode === 'demo' ? `demo-${stamp()}` : (arg ?? 'manual');
   if (mode === 'demo' && existsSync(join(runs, id))) throw Error('Demo directory already exists');

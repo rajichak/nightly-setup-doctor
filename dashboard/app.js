@@ -57,7 +57,7 @@ function render(data) {
   const done = events.findLast(e => e.completed)?.completed || [];
   const final = events.findLast(e => ['finished','blocked'].includes(e.event));
   const start = Date.parse(events[0]?.at);
-  text('duration', elapsed((final ? Date.parse(final.at) : active ? Date.now() : NaN) - start));
+  text('duration', elapsed((final ? Date.parse(final.at) : active ? Date.now() : Number.NaN) - start));
   const signature = JSON.stringify(data);
   if (signature === previous) return;
   previous = signature;
@@ -87,28 +87,30 @@ function render(data) {
   text('approval', pending ? 'Review the proposed README change and test receipts for this job. No changes published.' : 'No verified patch awaiting approval for this job.');
   text('blocked', blocked.map(b => `${b.at} · ${b.path}: ${b.error}`).join('\n'));
 }
-async function refresh() {
+async function refresh(current) {
+  const response = await fetch(`/data?${selection}`);
+  if (!response.ok) throw Error(await response.text());
+  const data = await response.json();
+  if (current !== version) return;
+  render(data);
+  if ($('error').dataset.connection) { text('error',''); delete $('error').dataset.connection; }
+}
+function requestRefresh() {
   const current = ++version;
-  try {
-    const response = await fetch(`/data?${selection}`);
-    if (!response.ok) throw Error(await response.text());
-    const data = await response.json();
+  refresh(current).catch(error => {
     if (current !== version) return;
-    render(data);
-    if ($('error').dataset.connection) { text('error',''); delete $('error').dataset.connection; }
-  } catch (error) {
     $('error').dataset.connection = 'lost';
     text('error', `Refresh failed · displayed data may be stale. ${error.message}`);
-  }
+  });
 }
-$('runs').onchange = () => { selection = new URLSearchParams({run:$('runs').value}); refresh(); };
-$('jobs').onchange = () => { selection = new URLSearchParams({run:$('runs').value,job:$('jobs').value}); refresh(); };
+$('runs').onchange = () => { selection = new URLSearchParams({run:$('runs').value}); requestRefresh(); };
+$('jobs').onchange = () => { selection = new URLSearchParams({run:$('runs').value,job:$('jobs').value}); requestRefresh(); };
 $('start').onclick = async () => {
   $('start').disabled = true;
   try {
     const response = await fetch('/start', {method:'POST',headers:{'X-Doctor':'start'}});
     if (!response.ok) throw Error(await response.text());
-    selection = new URLSearchParams(); text('error',''); refresh();
+    selection = new URLSearchParams(); text('error',''); requestRefresh();
   } catch (error) { text('error', error.message); $('start').disabled = false; }
 };
 for (const button of document.querySelectorAll('nav button')) button.onclick = () => {
@@ -118,5 +120,5 @@ for (const button of document.querySelectorAll('nav button')) button.onclick = (
   }
   if ($('follow').checked) $('logs').scrollTop = $('logs').scrollHeight;
 };
-refresh();
-setInterval(refresh, 1000);
+requestRefresh();
+setInterval(requestRefresh, 1000);

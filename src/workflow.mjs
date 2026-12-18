@@ -1,13 +1,38 @@
 import { AgentWorkflowRunner, OmegaRuntime, ToolRegistry } from '@future-agi/omega-core';
 import { InMemoryMemoryStore } from '@future-agi/omega-memory';
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { checkout, now, redact, trust } from './execution.mjs';
 import { diagnose, verify } from './agents.mjs';
 
-export function journal(dir) {
+const runs = resolve('runs');
+const reserved = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
+
+function journalDirectory(input) {
+  const destination = resolve(input);
+  const suffix = relative(runs, destination);
+  const parts = suffix.split(sep);
+  if (isAbsolute(suffix) || parts.some(part => !/^[\w-]+(?:\.[\w-]+)*$/.test(part) || reserved.test(part))) {
+    throw Error('Expected a journal directory inside runs');
+  }
+  // Walk from the fixed root: resolving dot segments alone does not catch NTFS junctions.
+  let dir = runs;
+  for (const part of ['', ...parts]) {
+    dir = join(dir, part);
+    const stat = lstatSync(dir, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) throw Error('Unsafe journal directory inside runs');
+  }
+  for (const name of ['state.sqlite', 'state.sqlite-journal', 'state.sqlite-wal', 'state.sqlite-shm', 'events.jsonl', 'README.diff']) {
+    const stat = lstatSync(join(dir, name), { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error('Unsafe journal file inside runs');
+  }
+  return dir;
+}
+
+export function journal(input) {
+  const dir = journalDirectory(input);
   mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(join(dir, 'state.sqlite'));
   db.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT)');
@@ -27,21 +52,26 @@ export function journal(dir) {
     log('completed', { key, ...(value?.command ? { result: value } : {}) });
     return value;
   }
-  return { get, put, log, once, close: () => db.close() };
+  return { dir, get, put, log, once, close: () => db.close() };
 }
 const stages = ['diagnose', 'handoff', 'verify'];
 const graph = { id: 'doctor', name: 'Nightly Setup Doctor',
   nodes: stages.map(id => ({ id, kind: 'tool', config: { tool: id } })),
   edges: stages.slice(1).map((target, i) => ({ id: `e${i}`, source: stages[i], target })) };
 
-export async function runJob(dir, job, allowed, demo = false, onCheckpoint) {
+export async function runJob(dir, job, allowed, demo = false, onCheckpoint, onDispatch) {
   trust(job, allowed);
   const state = journal(dir);
   const { get, put, once, log } = state;
   try {
     const identity = JSON.stringify([job.path, job.commit, demo]);
     if (get('identity') && get('identity') !== identity) throw Error('Job identity mismatch');
-    if (get('status')) return get('status');
+    const savedStatus = get('status');
+    if (savedStatus) {
+      onDispatch?.('cached');
+      return savedStatus;
+    }
+    onDispatch?.(get('identity') ? 'resumed' : 'fresh');
     if (get('identity')) log('recovery', { completed: get('checkpoint')?.completedNodeIds ?? [] });
     put('identity', identity);
     const work = await once('workspace', () => mkdtempSync(join(tmpdir(), 'nightly-doctor-')));
@@ -49,7 +79,7 @@ export async function runJob(dir, job, allowed, demo = false, onCheckpoint) {
     if (get('record')?.done) {
       await memory.importPortableState({ records: [get('record').value], blocks: [], links: [], operations: [] });
     }
-    const patch = join(dir, 'README.diff');
+    const patch = join(state.dir, 'README.diff');
     const steps = {
       async diagnose() {
         const root = await once('clone-a', () => checkout(job, join(work, 'original')));

@@ -45,6 +45,38 @@ node src/cli.mjs once review-2    # explicit new run after manual review
 
 The model-backed path uses `@future-agi/omega-sdk` runAgent for each role. The Diagnostician selects a package and explains the evidence. Code validates the selection and renders a bounded diff. The Verifier independently reviews the corrected instructions and receipts; it can veto, never override command failure. Model unavailability blocks review; there is no silent demo fallback.
 
+## Due times and a short rehearsal
+
+Each `config/queue.local.json` entry may include `notBefore`, for example `"2030-01-01T12:03:00.000Z"`. Use UTC (`Z` or `+00:00`) with seconds and optional fractional seconds. Omit it to run immediately. Invalid dates are blocked. A worker skips future entries before deduplication: any due entry for the same canonical path and commit can run. The timestamp is neither an approval nor part of the cache key. Nightly checks again on the next pass, not at an exact guaranteed second.
+
+For a rehearsal, use **two distinct, independently reviewed synthetic Git repositories** (such as two standalone copies of the bundled sample). Review each HEAD and its scripts, then manually put only the approved canonical `path` and full `commit` pairs in `config/trust.local.json`. Start your local model. Back up your existing queue; do not mix production jobs into this rehearsal.
+
+In PowerShell, generate queue text only. Compare both SHAs against your review and paste the array into `config/queue.local.json` as UTF-8 before the second time arrives. This does not modify trust.
+
+```powershell
+$base = [DateTime]::UtcNow
+$entries = foreach ($i in 0,1) {
+  $repo = (Resolve-Path (Read-Host "Reviewed synthetic repo $i")).Path
+  $sha = git -C $repo rev-parse HEAD
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve HEAD' }
+  [ordered]@{path=$repo; commit=$sha; notBefore=$base.AddMinutes(3*$i).ToString('o')}
+}
+ConvertTo-Json -InputObject $entries
+```
+
+Use the same new window for all three single passes. Run the first promptly; if necessary wait for the second due time. No overnight supervisor is started.
+
+```powershell
+$window = 'rehearsal-' + $base.ToString('yyyyMMdd-HHmmss')
+node src/cli.mjs once $window
+while ([DateTime]::UtcNow -lt $base.AddMinutes(3)) { Start-Sleep -Seconds 1 }
+node src/cli.mjs once $window
+node src/cli.mjs once $window
+Get-Content "runs/$window/shift.jsonl"
+```
+
+Expect one fresh job on the first pass, one cached and one fresh on the second, then two cached results. Check actual `status` values, including blocked or rejected outcomes. Restore your previous queue afterward. Each `at` is actual UTC, not the scheduled time. The log pairs `pass-start`/`pass-end` and `job-start`/`job-end` (fresh or resumed); `cached-result` is a lookup, not another execution. Nightly also records `shift-start`/`shift-end`. A killed process may leave an unmatched start; no end time is invented.
+
 ## Local dashboard
 
 Run `npm.cmd run dashboard` and open http://localhost:4173. History reads local `runs/` journals (including labeled test fixtures); select a window and job to inspect its receipts. **Start Night Shift** starts the existing eight-hour `nightly` supervisor, not a demo. Review the local queue, trust list and model configuration above first. Don't start another supervisor separately. Keep the terminal open; closing the browser does not stop the shift. Use Ctrl+C in the terminal to stop. Live agent activity tracks dashboard-launched workers; other unfinished journals are not presumed active. Command output appears when each receipt is written. Approval remains manual.

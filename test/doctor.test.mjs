@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { git, read, redact, trust } from '../src/execution.mjs';
 import { endpoint, plan } from '../src/agents.mjs';
 import { runJob, journal } from '../src/workflow.mjs';
+import { drain, dueAt } from '../src/queue.mjs';
 import { activeWindow } from '../src/schedule.mjs';
 import { dashboard, snapshot } from '../src/dashboard.mjs';
 import { escape, report } from '../src/report.mjs';
@@ -40,6 +41,54 @@ test('scheduled ticks retain the original deadline and rotate at eight hours', (
   assert.deepEqual(activeWindow(root, start + 6 * 3600000), first);
   assert.equal(first.deadline - start, 8 * 3600000);
   assert.notEqual(activeWindow(root, first.deadline).id, first.id);
+});
+
+test('journal rejects escapes and linked destinations before creating files', () => {
+  const outside = resolve('runs-other', `escape-${Date.now()}`);
+  assert.throws(() => journal(outside), /inside runs/);
+  assert.equal(existsSync(outside), false);
+  assert.throws(() => journal(join(root, 'state.sqlite:stream')), /inside runs/);
+  assert.throws(() => journal(join(root, 'NUL.db')), /inside runs/);
+  const link = join(root, 'redirect');
+  symlinkSync(resolve('.'), link, 'junction');
+  try {
+    assert.throws(() => journal(join(link, 'redirected')), /inside runs/);
+  } finally { unlinkSync(link); }
+});
+
+test('UTC queue times reject ambiguous and invalid dates', () => {
+  assert.equal(dueAt(undefined), 0);
+  assert.equal(dueAt('2030-01-01T00:00:00.0000001+00:00'), Date.UTC(2030, 0, 1) + 1);
+  for (const value of [null, 0, '', '2030-02-30T12:00:00Z', '2030-01-01T12:00:00', '2030-01-01T12:00:00+01:00']) {
+    assert.throws(() => dueAt(value), /Invalid notBefore/);
+  }
+});
+
+test('future jobs wait, due duplicates run once, and cached jobs still require trust', async () => {
+  const dir = join(root, 'scheduled');
+  mkdirSync(dir);
+  const job = sample('timed');
+  const at = Date.UTC(2030, 0, 1);
+  const due = { ...job, notBefore: new Date(at).toISOString() };
+  const later = { ...job, notBefore: new Date(at + 60000).toISOString() };
+  const log = join(dir, 'shift.jsonl');
+  assert.equal(await drain(dir, [due], [job], true, () => at - 1), false);
+  assert.equal(existsSync(log), false);
+  assert.equal(await drain(dir, [later, due, job], [job], true, () => at), false);
+  const entries = () => read(log).trim().split('\n').map(JSON.parse);
+  const events = join(dir, entries()[0].id, 'events.jsonl');
+  const evidence = read(events);
+  assert.equal(await drain(dir, [later, due], [job], true, () => at + 60000), false);
+  assert.equal(await drain(dir, [job], [], true), true);
+  assert.equal(read(events), evidence);
+  const rows = entries();
+  assert.deepEqual(rows.map(r => r.event), ['job-start', 'job-end', 'cached-result', 'queue-blocked']);
+  assert.equal(rows[1].source, 'fresh');
+  assert.match(rows[1].status, /^Verified/);
+  assert.equal(rows[2].source, 'cached');
+  assert.equal(rows[2].status, rows[1].status);
+  assert.match(rows[3].error, /Untrusted/);
+  for (const row of rows) assert.equal(new Date(row.at).toISOString(), row.at);
 });
 
 test('unknown receipts never replay', async () => {
