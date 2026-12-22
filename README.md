@@ -95,3 +95,11 @@ Inspired by [Omega cookbook 39](https://github.com/future-agi/omega/blob/v1.0.1/
 `npm.cmd test` exercises real sample checkouts, process interruption after handoff, failed tests, trust, privacy, scheduling and an offline stub for both model responses. `npm.cmd run coverage` also emits `coverage/lcov.info`. To soak-test, run `npm.cmd run nightly` with the trusted sample and local model, allow at least six hours, and compare actual worker times and receipts. Accelerated clock tests are not a soak test.
 
 Install SonarScanner CLI separately and configure `SONAR_HOST_URL` and `SONAR_TOKEN` in `.env` for your authorized server. Run `npm.cmd run coverage` then `npm.cmd run sonar`. This explicitly sends Doctor source and test analysis, not queued project files, to your server. The scanner waits for the quality gate; failure or missing settings return nonzero. The next report shows the most recent project scan status and timestamp, not a per-target gate.
+
+## AI coding tools and hackathon evidence
+
+Tirion was the primary coding agent for the implementation. OpenAI ChatGPT/Codex assistance was used for planning guidance, troubleshooting, review, and submission preparation.
+
+The [redacted endurance log](runs/night-shift-endurance-redacted.jsonl) records the actual Dec 21–22, 2026 eight-hour window (UTC 13:24:01.134 to 21:24:01.145): 445 completed passes, one fresh verified job, and 444 cache lookups. After an earlier gap of about 5m 42s, the regular checks span 6h 00m 31.872s (15:23:28.817 to 21:24:00.689 UTC). Cached results are not new agent executions. Only the absolute local project directory prefix in the path fields is redacted; timestamps and events are unchanged. All other runtime artifacts and original raw logs remain private and ignored by Git.
+
+The [SonarQube Cloud report](https://sonarcloud.io/dashboard?id=rajichak_nightly-setup-doctor) shows the passing project quality gate. On Dec 17, the actual forced-stop rehearsal resumed after the diagnose and handoff checkpoints and verified the proposed README correction in 15.004 seconds from resumption. No changes were published by the workflow.
