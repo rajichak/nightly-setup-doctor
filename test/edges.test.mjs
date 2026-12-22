@@ -41,6 +41,33 @@ test('endpoint approval is exact, HTTPS-only for remote models and forbids embed
   assert.match(clean, /OK$/);
 });
 
+test('redaction handles long whitespace, wrapped secrets and adjacent lines', () => {
+  const gap = ' '.repeat(100000);
+  assert.equal(redact(`API-Key${gap}=\r\n  private\r\nTOKEN: hidden\nOK`),
+    'API-Key [redacted]\r\nTOKEN [redacted]\nOK');
+  const empty = 'secret' + '\n'.repeat(100000);
+  assert.equal(redact(empty), empty);
+  assert.equal(redact('password'), 'password');
+});
+
+test('Git and npm ignore inherited search paths and local launchers', async t => {
+  const root = fixture(t);
+  const app = join(root, 'app');
+  environment(t, { PATH: root, ComSpec: join(root, 'missing.exe') });
+  // Import after changing PATH because the execution environment is built once.
+  const isolated = await import('../src/execution.mjs?isolated');
+  writeFileSync(join(app, 'npm.cmd'), '@exit /b 91\r\n');
+  writeFileSync(join(app, 'git.exe'), 'not an executable');
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ scripts: { test: 'node check.cjs' } }));
+  writeFileSync(join(app, 'check.cjs'), `
+    const path = require('node:path');
+    if (process.env.PATH.split(path.delimiter).includes(path.dirname(process.cwd()))) process.exit(92);
+  `);
+  assert.match(isolated.git(app, '--version'), /git version/);
+  const result = isolated.command(app, 'test');
+  assert.equal(result.code, 0, result.error || result.stderr);
+});
+
 test('inspection and execution refuse unsafe packages, scripts, locks and ancestors', t => {
   const root = fixture(t);
   const app = join(root, 'app');
